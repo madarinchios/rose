@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080609">
+<meta name="description" content="Распускающийся бутон розы из текстовых символов">
+<title>Rose</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080609}
+body{display:grid;place-items:center;background:radial-gradient(ellipse at center,#190c15 0%,#0b070c 40%,#080609 72%)}
+canvas{display:block;width:min(100vw,100svh,760px);height:auto;aspect-ratio:1;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="rose" role="img" aria-label="Трёхмерный бутон розы из текстовых символов плавно расцветает и вращается"></canvas>
+<script>
+(()=>{
+'use strict';
+const canvas=document.getElementById('rose'),ctx=canvas.getContext('2d',{alpha:true});
+const W=720,H=720,cols=116,rows=82,dx=W/cols,dy=H/rows,size=Math.min(devicePixelRatio||1,2);
+canvas.width=W*size;canvas.height=H*size;ctx.scale(size,size);
+ctx.font='700 10px ui-monospace, SFMono-Regular, Consolas, monospace';
+ctx.textAlign='center';ctx.textBaseline='middle';
+const PI=Math.PI,TAU=2*PI,sin=Math.sin,cos=Math.cos,pow=Math.pow;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const smooth=x=>{x=clamp(x);return x*x*(3-2*x)};
+function noise(x){return (sin(x*127.1+311.7)*43758.5453123)%1+.5}
+const layers=[
+{n:7,R:1.67,base:.19,h:.24,w:1.65,phase:.0,roll:.22,tip:.25,c:[218,37,78]},
+{n:6,R:1.36,base:.16,h:.45,w:1.64,phase:.40,roll:.34,tip:.23,c:[236,45,92]},
+{n:5,R:1.03,base:.12,h:.68,w:1.66,phase:.85,roll:.43,tip:.21,c:[250,63,107]},
+{n:4,R:.74,base:.075,h:.88,w:1.67,phase:1.39,roll:.57,tip:.18,c:[249,83,125]},
+{n:3,R:.43,base:.035,h:1.0,w:1.63,phase:1.92,roll:.74,tip:.11,c:[255,104,143]},
+{n:2,R:.23,base:.025,h:1.05,w:1.50,phase:2.46,roll:.79,tip:.05,c:[252,140,165]},
+];
+function surface(L,angle,t,v,closed,seed){
+ const edge=Math.abs(v),width=sin(t*PI*.72)*.92+.065*t;
+ const φ=angle + L.roll*t + v*(PI/L.n)*L.w*width+(sin(t*PI)*.12);
+ // Tapered base and rounded lobes; ridge rolls gently inward on the upper lip.
+ const lobes=.05*cos(v*PI*.95)+.012*sin(11*v+seed);
+ const lip=pow(t,5);
+ const r=L.base+(L.R-L.base)*pow(t,.86)*(1-.24*pow(edge,2.1))+lip*lobes*L.R;
+ const y=-.61+(L.h+.61)*sin(t*PI*.5)
+  + (.17*edge*edge-.11*cos(v*PI*.5)+.025*sin(v*8+seed))*lip
+  -.21*L.R*sin(t*PI)*sin(t*PI);
+ if(!closed)return [r*cos(φ),y,r*sin(φ)];
+ const rr=L.base + (.34+.08*(1-L.h))*sin(t*PI)*pow(1-.25*edge,1.1) + (L.tip-L.base)*t;
+ const cy=-.61+(1.80-.15*(1-L.h))*t + .07*edge*edge*lip;
+ return [rr*cos(φ),cy,rr*sin(φ)];
+}
+const points=[];
+function normal(L,a,t,v,closed,seed){
+ const u1=surface(L,a,clamp(t+.003),v,closed,seed),u0=surface(L,a,clamp(t-.003),v,closed,seed);
+ const v1=surface(L,a,t,clamp(v+.003,-1,1),closed,seed),v0=surface(L,a,t,clamp(v-.003,-1,1),closed,seed);
+ const u=u1.map((x,i)=>x-u0[i]),w=v1.map((x,i)=>x-v0[i]);
+ let n=[u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]];
+ let l=Math.hypot(...n)||1;return n.map(x=>x/l);
+}
+layers.forEach((L,i)=>{
+ for(let k=0;k<L.n;k++){
+ const angle=TAU*k/L.n+L.phase,seed=angle*2.6+i*13;
+ for(let it=0;it<=31;it++){
+ const t=it/31;
+ for(let iv=0;iv<=40;iv++){
+ const v=iv/20-1;
+ const a=surface(L,angle,t,v,true,seed),b=surface(L,angle,t,v,false,seed);
+ const n=normal(L,angle,t,v,false,seed);
+ const rim=pow(t,6),fold=pow(Math.abs(v),2);
+ points.push({a,b,n,layer:i,t,v,shade:clamp(.63+.22*rim+.105*fold+.095*sin(7*t+v*3+seed)),c:L.c});
+ }
+ }
+ }
+});
+const depth=new Float32Array(cols*rows),shade=new Float32Array(cols*rows),tint=new Uint8Array(cols*rows);
+const CHAR='.:;~+=*tfrrxX&%#@';
+const palette=layers.map(L=>Array.from({length:24},(_,i)=>{
+ let q=i/23,m=.18+.82*q,hi=pow(q,4)*.66;
+ return 'rgb('+L.c.map((v,k)=>Math.round(lerp(v*m,[255,219,231][k],hi))).join(',')+')';
+}));
+let started=performance.now(),last=0,request;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function render(now){
+ const ms=reduce?6000:now-started;
+ if(!reduce && now-last<32){request=requestAnimationFrame(render);return}
+ last=now;
+ const turn=ms*.00049-.61,cs=cos(turn),sn=sin(turn);
+ const tilt=.99,ct=cos(tilt),st=sin(tilt);
+ const opening=layers.map((_,i)=>smooth((ms-700-i*145)/(4200-i*155)));
+ const zoom=lerp(.78,1,smooth(ms/1900))*175;
+ const alpha=smooth(ms/700);
+ depth.fill(-Infinity);
+ for(let i=0;i<points.length;i++){
+ const p=points[i],q=opening[p.layer];
+ const X=lerp(p.a[0],p.b[0],q),Y=lerp(p.a[1],p.b[1],q),Z=lerp(p.a[2],p.b[2],q);
+ const x=X*cs+Z*sn,z=Z*cs-X*sn;
+ const sx=cols*.5+x*zoom/dx,sy=rows*.51-(Y*ct-z*st)*zoom/dy;
+ const col=Math.floor(sx),row=Math.floor(sy);
+ if(col<0||row<0||col>=cols||row>=rows)continue;
+ const zCam=z*ct+Y*st,idx=row*cols+col;
+ if(zCam<=depth[idx])continue;
+ depth[idx]=zCam;
+ const nx=p.n[0]*cs+p.n[2]*sn,nz=p.n[2]*cs-p.n[0]*sn,ny=p.n[1];
+ const lit=Math.abs(nx*-.38+ny*.72+nz*.57);
+ let light=clamp(.10+.30*lit+.49*pow(p.t,2.7)+.15*pow(Math.abs(p.v),3));
+ light=clamp(light+.17*pow(p.t,15)-.08*Math.cos(p.v*PI)+.05*sin(p.t*8+p.v*3));
+ shade[idx]=light;tint[idx]=p.layer;
+ }
+ ctx.clearRect(0,0,W,H);ctx.globalAlpha=alpha;
+ for(let row=1;row<rows-1;row++){
+ for(let col=1;col<cols-1;col++){
+ const id=row*cols+col;
+ let j=id;
+ // Fill isolated sub-cell gaps without extending the silhouette outward.
+ if(depth[id]===-Infinity){
+ if(depth[id-1]>-Infinity&&depth[id+1]>-Infinity
+ &&Math.abs(depth[id-1]-depth[id+1])<.1)j=depth[id-1]>depth[id+1]?id-1:id+1;else continue;
+ }
+ const light=shade[j],variation=((row*13+col*7)%9-4)*.018;
+ const l=clamp(light+variation);
+ const ch=CHAR[Math.min(CHAR.length-1,Math.floor(l*(CHAR.length-1)))];
+ ctx.fillStyle=palette[tint[j]][Math.round(l*23)];
+ ctx.fillText(ch,(col+.5)*dx,(row+.55)*dy);
+ }
+ }
+ ctx.globalAlpha=1;
+ if(!reduce)request=requestAnimationFrame(render);
+}
+request=requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
